@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Balance de Telefonía</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-800 flex items-center justify-center p-4">
+
+    <main class="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-lg p-6 sm:p-8">
+        <div id="contenido-publico" class="text-center py-8">
+            <p class="text-sm text-slate-400 font-medium">Cargando balance...</p>
+        </div>
+
+        <div id="ultimo-registro-container" class="hidden mt-6 pt-4 border-t border-slate-100 text-center">
+            <span id="ultimo-registro-texto" class="text-xs font-semibold tracking-wide text-slate-500"></span>
+        </div>
+    </main>
+
+    <script>
+        // Cambia esta URL por la URL de tu proyecto en Supabase
+        const FUNCTION_URL = 'https://https://vxhzwsgcdgbapzdkhqlm.supabase.co/functions/v1/public-balance-telefono';
+
+        const MESES_ES = [
+            'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+            'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
+        ];
+
+        const gaugeNeedlePlugin = {
+            id: 'gaugeNeedle',
+            afterDatasetDraw(chart) {
+                const { ctx, config } = chart;
+                const meta = chart.getDatasetMeta(0);
+                if (!meta || !meta.data || !meta.data.length) return;
+
+                const { value = 0, maxAbs = 100 } = config.options.plugins.gaugeNeedle || {};
+                const arc = meta.data[0];
+                const cx = arc.x;
+                const cy = arc.y;
+                const outerRadius = arc.outerRadius;
+                const innerRadius = arc.innerRadius;
+
+                ctx.save();
+
+                // Marca central 0
+                ctx.beginPath();
+                ctx.moveTo(cx, cy - innerRadius + 4);
+                ctx.lineTo(cx, cy - outerRadius - 6);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#334155';
+                ctx.stroke();
+
+                ctx.font = 'bold 11px Inter, sans-serif';
+                ctx.fillStyle = '#475569';
+                ctx.textAlign = 'center';
+                ctx.fillText('0', cx, cy - outerRadius - 10);
+
+                // Aguja
+                const clamped = Math.max(-maxAbs, Math.min(maxAbs, value));
+                const ratio = maxAbs > 0 ? clamped / maxAbs : 0;
+                const angle = -Math.PI / 2 + ratio * (Math.PI / 2);
+                const needleLength = outerRadius - 6;
+
+                ctx.translate(cx, cy);
+                ctx.rotate(angle);
+
+                ctx.beginPath();
+                ctx.moveTo(0, -4);
+                ctx.lineTo(needleLength, 0);
+                ctx.lineTo(0, 4);
+                ctx.closePath();
+                ctx.fillStyle = '#0f172a';
+                ctx.fill();
+
+                ctx.beginPath();
+                ctx.arc(0, 0, 7, 0, Math.PI * 2);
+                ctx.fillStyle = '#0f172a';
+                ctx.fill();
+
+                ctx.beginPath();
+                ctx.arc(0, 0, 3, 0, Math.PI * 2);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+
+                ctx.restore();
+            }
+        };
+
+        function formatearUltimoMes(fechaISO) {
+            if (!fechaISO) return null;
+            const partes = fechaISO.split('-');
+            if (partes.length < 2) return null;
+            const nombreMes = MESES_ES[parseInt(partes[1], 10) - 1] || '';
+            return nombreMes ? `${nombreMes}-${partes[0]}` : null;
+        }
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            const contenedor = document.getElementById('contenido-publico');
+            const ultimoContainer = document.getElementById('ultimo-registro-container');
+            const ultimoTexto = document.getElementById('ultimo-registro-texto');
+
+            const params = new URLSearchParams(window.location.search);
+            const token = params.get('token');
+
+            if (!token) {
+                contenedor.innerHTML = `<p class="text-sm font-medium text-red-600">Enlace no válido.</p>`;
+                return;
+            }
+
+            try {
+                const res = await fetch(`${FUNCTION_URL}?token=${encodeURIComponent(token)}`);
+                const data = await res.json();
+
+                if (!res.ok || data?.error) {
+                    throw new Error(data?.error || 'No se pudo cargar el balance.');
+                }
+
+                const balance = Number(data.balance || 0);
+                const esNegativo = balance < 0;
+                const esPositivo = balance > 0;
+                const colorTexto = esNegativo ? 'text-red-600' : esPositivo ? 'text-emerald-600' : 'text-slate-700';
+                const signo = esPositivo ? '+' : '';
+                const valorFormateado = `${signo}${balance.toLocaleString('es-ES', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2
+                })} €`;
+
+                // Escala dinámica con margen del 20%
+                const maxValor = Math.max(Math.abs(balance), 10);
+                const escalaMaxima = Math.ceil(maxValor * 1.2);
+
+                contenedor.innerHTML = `
+                    <div class="flex flex-col items-center">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 mb-1">GestTelefonía</span>
+                        <h1 class="text-2xl font-bold text-slate-900 mb-4">${data.propietario}</h1>
+                        <div class="relative w-full max-w-[280px] h-[170px] flex items-center justify-center">
+                            <canvas id="gauge-publico"></canvas>
+                        </div>
+                        <div class="mt-3 text-center">
+                            <p class="text-3xl font-extrabold tracking-tight ${colorTexto}">${valorFormateado}</p>
+                            <p class="text-xs text-slate-400 mt-1.5">
+                                Ingresos: ${Number(data.total_ingresos).toFixed(2)} € · Gastos: ${Number(data.total_gastos).toFixed(2)} €
+                            </p>
+                        </div>
+                    </div>
+                `;
+
+                const ctx = document.getElementById('gauge-publico').getContext('2d');
+                new Chart(ctx, {
+                    type: 'doughnut',
+                    data: {
+                        labels: ['Negativo', 'Positivo'],
+                        datasets: [{
+                            data: [50, 50],
+                            backgroundColor: ['#ef4444', '#10b981'],
+                            borderWidth: 0,
+                            hoverOffset: 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        rotation: -90,
+                        circumference: 180,
+                        cutout: '72%',
+                        layout: {
+                            padding: { top: 24, bottom: 10, left: 12, right: 12 }
+                        },
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: { enabled: false },
+                            gaugeNeedle: {
+                                value: balance,
+                                maxAbs: escalaMaxima
+                            }
+                        }
+                    },
+                    plugins: [gaugeNeedlePlugin]
+                });
+
+                const mesAnio = formatearUltimoMes(data.ultima_fecha);
+                if (mesAnio) {
+                    ultimoTexto.textContent = `ULTIMO-REGISTRO: ${mesAnio}`;
+                    ultimoContainer.classList.remove('hidden');
+                }
+
+            } catch (err) {
+                contenedor.innerHTML = `<p class="text-sm font-medium text-red-600">${err.message}</p>`;
+            }
+        });
+    </script>
+</body>
+</html>
